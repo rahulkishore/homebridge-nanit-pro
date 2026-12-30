@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.100.0] - 2026-12-30 (fork)
+
+Based on 1.1.17. The version number is far above upstream's on purpose, so Homebridge does not offer an upstream release as an update.
+
+### Fixed
+- Local live view stalling for up to a second every few seconds: video is now read in real time from the plugin's own RTMP server with a 2.5 s jitter buffer that absorbs the camera's uneven delivery
+- Picture freezing for a second or two on Wi-Fi viewers: keyframes are smaller, sent every second, and spaced out by a new relay (`src/videoRelay.js`) instead of being sent as one burst
+- HomeKit's requested bitrate is respected (it was raised to at least 2000 kbps)
+- Audio now carries RTCP sender reports on the negotiated clock
+- A closing signaling socket no longer drops the connection that replaced it
+- An ffmpeg process that ignores SIGTERM is now really killed
+
+### Added
+- Each local live view logs how much video the viewer reported lost
+
+---
+
 ## [1.1.17] - 2026-11-14
 
 ### Fixed

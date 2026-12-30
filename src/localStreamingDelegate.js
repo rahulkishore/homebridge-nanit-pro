@@ -43,6 +43,7 @@ const os = __importStar(require("os"));
 const nanit_proto_1 = require("./nanit.proto");
 const node_media_server_1 = __importDefault(require("node-media-server"));
 const opusRtpRelay_1 = require("./opusRtpRelay");
+const videoRelay_1 = require("./videoRelay");
 class LocalStreamingDelegate {
     hap;
     log;
@@ -313,7 +314,22 @@ class LocalStreamingDelegate {
         this.log.debug(`[${this.name}] Prepare stream request`);
         const sessionId = request.sessionID;
         const targetAddress = request.targetAddress;
-        const videoReturn = request.video.port;
+        const videoSRTP = Buffer.concat([request.video.srtp_key, request.video.srtp_salt]);
+        let videoRelay;
+        try {
+            videoRelay = await (0, videoRelay_1.startVideoRelay)({
+                target: targetAddress,
+                port: request.video.port,
+                keySalt: videoSRTP,
+                onError: (err) => this.log.debug(`[${this.name}] Video relay: ${err.message}`),
+            });
+        }
+        catch (err) {
+            this.log.error(`[${this.name}] Could not open the video relay: ${err.message}`);
+            callback(err);
+            return;
+        }
+        const videoReturn = videoRelay.returnPort;
         const videoSSRC = this.hap.CameraController.generateSynchronisationSource();
         const audioReturn = request.audio.port;
         const audioSSRC = this.hap.CameraController.generateSynchronisationSource();
@@ -322,7 +338,7 @@ class LocalStreamingDelegate {
             videoPort: request.video.port,
             videoReturnPort: videoReturn,
             videoCryptoSuite: request.video.srtpCryptoSuite,
-            videoSRTP: Buffer.concat([request.video.srtp_key, request.video.srtp_salt]),
+            videoSRTP,
             videoSSRC: videoSSRC,
             audioPort: request.audio.port,
             audioReturnPort: audioReturn,
@@ -344,7 +360,7 @@ class LocalStreamingDelegate {
                 srtp_salt: request.audio.srtp_salt,
             },
         };
-        this.sessions.set(sessionId, { process: undefined, ws: undefined, info: sessionInfo });
+        this.sessions.set(sessionId, { process: undefined, ws: undefined, info: sessionInfo, videoRelay });
         callback(undefined, response);
     }
     // Register the stream in go2rtc so it pulls from our local RTMP server
@@ -405,6 +421,7 @@ class LocalStreamingDelegate {
         this.sensorPollTimer = setInterval(() => this.sendSensorDataRequest(ws), 60000);
         ws.on('close', () => {
             this.log.debug(`[${this.name}] Shared WS closed`);
+            if (this.sharedWs !== ws) return; // an older socket closing must not drop the current one
             this.sharedWs = null;
             if (this.sessions.size === 0) this._openSensorWs();
         });
@@ -549,7 +566,7 @@ class LocalStreamingDelegate {
                     return;
                 }
                 const streamKey = `nanit_${this.babyUid}`;
-                const rtspUrl = usingCloudFallback ? fallbackInputUrl : `rtsp://localhost:8554/${streamKey}`;
+                const inputUrl = usingCloudFallback ? fallbackInputUrl : `rtmp://127.0.0.1:${this.rtmpPort}/live/${streamKey}`;
                 const video = request.video;
                 const info = session.info;
                 if (!info) {
@@ -563,8 +580,8 @@ class LocalStreamingDelegate {
                 const videoSsrc = info.videoSSRC;
                 const audioSsrc = info.audioSSRC;
                 const audioBitrate = request.audio ? request.audio.max_bit_rate || 24 : 24;
-                // Force minimum 2000kbps for decent quality regardless of HomeKit's request
-                const videoBitrate = Math.max(video.max_bit_rate, 2000);
+                // Never send more than HomeKit asked for: it lowers this for slow or remote viewers
+                const videoBitrate = video.max_bit_rate || 2000;
                 // Map HAP profile/level numbers to x264 names
                 const profileMap = ['baseline', 'main', 'high'];
                 const levelMap = ['3.1', '3.2', '4.0'];
@@ -583,8 +600,11 @@ class LocalStreamingDelegate {
                 });
                 this.log.debug(`[${this.name}] Opus audio via timestamp relay (${audioClockKhz} kHz clock)`);
                 const inputArgs = usingCloudFallback
-                    ? ['-re', '-i', rtspUrl]
-                    : ['-rtsp_transport', 'tcp', '-timeout', '10000000', '-i', rtspUrl];
+                    ? ['-re', '-i', inputUrl]
+                    // The camera delivers video in bursts, with pauses of up to 1.2 s. Reading in real time
+                    // (-readrate) keeps the 2.5 s that ffmpeg collects while probing as a jitter buffer.
+                    // Read from our own RTMP server: paced reads through go2rtc's RTSP fall ever further behind.
+                    : ['-analyzeduration', '2500000', '-readrate', '1', '-readrate_catchup', '1.5', '-rw_timeout', '10000000', '-i', inputUrl];
                 const ffmpegArgs = [
                     ...inputArgs,
                     // Video stream
@@ -596,10 +616,11 @@ class LocalStreamingDelegate {
                     '-level:v', x264Level,
                     '-x264-params', 'bframes=0:ref=2:scenecut=0',
                     '-r', video.fps.toString(),
-                    '-g', Math.round(video.fps * 2).toString(),
+                    // One keyframe a second, and small ones: a lost packet freezes the picture until the next
+                    '-g', Math.round(video.fps).toString(),
                     '-vf', `scale=${video.width}:${video.height}`,
                     '-b:v', `${videoBitrate}k`,
-                    '-bufsize', `${videoBitrate * 2}k`,
+                    '-bufsize', `${Math.round(videoBitrate / 4)}k`,
                     '-maxrate', `${videoBitrate}k`,
                     '-pix_fmt', 'yuv420p',
                     '-payload_type', video.pt.toString(),
@@ -607,7 +628,7 @@ class LocalStreamingDelegate {
                     '-f', 'rtp',
                     '-srtp_out_suite', 'AES_CM_128_HMAC_SHA1_80',
                     '-srtp_out_params', videoSrtpKey,
-                    `srtp://${target}:${videoPort}?rtcpport=${videoPort}&pkt_size=1316`,
+                    `srtp://127.0.0.1:${session.videoRelay.port}?rtcpport=${session.videoRelay.port}&pkt_size=1316`,
                     // Audio: reset timestamps to sequential (fixes AAC-HBR timing from RTMP→RTSP)
                     '-map', '0:a?',
                     '-acodec', 'libopus',
@@ -622,7 +643,7 @@ class LocalStreamingDelegate {
                     '-f', 'rtp',
                     `rtp://127.0.0.1:${session.opusRelay.port}?rtcpport=${session.opusRelay.port}&pkt_size=1316`,
                 ];
-                this.log.info(`[${this.name}] Starting ffmpeg → ${rtspUrl}`);
+                this.log.info(`[${this.name}] Starting ffmpeg → ${usingCloudFallback ? 'cloud' : inputUrl}`);
                 const ffmpeg = (0, child_process_1.spawn)(this.ffmpegPath, ffmpegArgs, { env: process.env });
                 session.process = ffmpeg;
                 ffmpeg.stderr.on('data', (data) => {
@@ -648,11 +669,13 @@ class LocalStreamingDelegate {
             this.startingSessions.delete(sessionId);
             const session = this.sessions.get(sessionId);
             if (session) {
+                this._closeVideoRelay(session);
                 if (session.opusRelay) { session.opusRelay.close(); session.opusRelay = null; }
                 if (session.process) {
                     session.process.kill('SIGTERM');
                     setTimeout(() => {
-                        if (session.process && !session.process.killed) {
+                        // .killed only means a signal was sent; check that it really exited
+                        if (session.process && session.process.exitCode === null && session.process.signalCode === null) {
                             session.process.kill('SIGKILL');
                         }
                     }, 2000);
@@ -670,12 +693,23 @@ class LocalStreamingDelegate {
             callback();
         }
     }
+    _closeVideoRelay(session) {
+        if (!session.videoRelay) return;
+        const s = session.videoRelay.stats;
+        session.videoRelay.close();
+        session.videoRelay = null;
+        if (s.packets === 0) return;
+        const viewer = s.reports === 0 ? 'viewer sent no reports'
+            : `viewer lost ${s.lost} (worst ${s.worstLossPct}%, ${s.reports} reports), asked for ${s.keyframeRequests} keyframe(s)`;
+        this.log.info(`[${this.name}] Video delivery: sent ${s.packets} packets, ${viewer}`);
+    }
     destroy() {
         this.log.debug(`[${this.name}] Cleaning up local streaming delegate`);
         for (const [sessionId, session] of this.sessions) {
             if (session.ws && session.ws.readyState === ws_1.default.OPEN) {
                 session.ws.close();
             }
+            this._closeVideoRelay(session);
             if (session.opusRelay) { session.opusRelay.close(); session.opusRelay = null; }
             if (session.process) {
                 session.process.kill('SIGTERM');

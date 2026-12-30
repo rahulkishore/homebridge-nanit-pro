@@ -36,9 +36,13 @@ jobs:
           node --check src/localStreamingDelegate.js
           node --check src/streamingDelegate.js
           node --check src/opusRtpRelay.js
+          node --check src/videoRelay.js
           node --check src/authServer.js
           node --check src/recordingDelegate.js
           node --check src/cli.js
+
+      - name: Tests
+        run: npm test
 
       - name: Security audit
         run: npm audit --audit-level=high
