@@ -1,6 +1,6 @@
 {
   "name": "homebridge-nanit-pro",
-  "version": "1.100.0",
+  "version": "1.100.1",
   "description": "Homebridge plugin for Nanit baby camera — local streaming, temperature/humidity sensors, HomeKit Secure Video, go2rtc relay",
   "main": "src/index.js",
   "bin": {

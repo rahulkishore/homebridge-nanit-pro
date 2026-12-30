@@ -580,8 +580,9 @@ class LocalStreamingDelegate {
                 const videoSsrc = info.videoSSRC;
                 const audioSsrc = info.audioSSRC;
                 const audioBitrate = request.audio ? request.audio.max_bit_rate || 24 : 24;
-                // Never send more than HomeKit asked for: it lowers this for slow or remote viewers
-                const videoBitrate = video.max_bit_rate || 2000;
+                // HomeKit asks for as little as 299 kbps even for 720p on the local network, which looks
+                // poor, so send at least 2000 kbps
+                const videoBitrate = Math.max(video.max_bit_rate || 0, 2000);
                 // Map HAP profile/level numbers to x264 names
                 const profileMap = ['baseline', 'main', 'high'];
                 const levelMap = ['3.1', '3.2', '4.0'];

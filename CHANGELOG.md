@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.100.1] - 2026-12-30 (fork)
+
+### Fixed
+- Poor picture in 1.100.0: HomeKit asks for only 299 kbps even on the local network, so the 2000 kbps minimum is back
+
+---
+
 ## [1.100.0] - 2026-12-30 (fork)
 
 Based on 1.1.17. The version number is far above upstream's on purpose, so Homebridge does not offer an upstream release as an update.
