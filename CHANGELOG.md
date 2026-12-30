@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.100.2] - 2026-12-30 (fork)
+
+### Fixed
+- Camera previews always failing with FFmpeg 8 when no live view is running, which can show as "No Response": cloud inputs now use `-rw_timeout` (upstream PRs #7 and #12)
+- Previews are read from the local stream whenever the camera is still pushing one, and need less analysis time
+
+### Added
+- Failed previews are logged
+
+---
+
 ## [1.100.1] - 2026-12-30 (fork)
 
 ### Fixed

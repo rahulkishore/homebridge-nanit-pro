@@ -271,19 +271,22 @@ class LocalStreamingDelegate {
             }
         };
         const streamKey = `nanit_${this.babyUid}`;
-        const isLocalStreamActive = this.sharedWs && this.sharedWs.readyState === ws_1.default.OPEN
-            && this._rtmpPublishing?.has(`/live/${streamKey}`);
+        // The camera often keeps pushing after a live view ends, so ask the RTMP server, not the socket
+        const isLocalStreamActive = this._rtmpPublishing?.has(`/live/${streamKey}`);
+        // -rw_timeout, not -timeout: FFmpeg 8 rejects the latter for rtmps, so every snapshot failed.
+        // One frame needs little analysis; the 5 s default leaves no room before the 10 s kill timer.
+        const snapshotInput = ['-rw_timeout', '10000000', '-analyzeduration', '1000000', '-probesize', '1000000'];
         let ffmpegArgs;
         if (isLocalStreamActive) {
-            const rtspUrl = `rtsp://localhost:8554/${streamKey}`;
-            this.log.debug(`[${this.name}] Snapshot from local RTSP: ${rtspUrl}`);
-            ffmpegArgs = ['-rtsp_transport', 'tcp', '-timeout', '10000000', '-i', rtspUrl, '-frames:v', '1', '-f', 'image2', '-'];
+            const localUrl = `rtmp://127.0.0.1:${this.rtmpPort}/live/${streamKey}`;
+            this.log.debug(`[${this.name}] Snapshot from local RTMP: ${localUrl}`);
+            ffmpegArgs = [...snapshotInput, '-i', localUrl, '-frames:v', '1', '-f', 'image2', '-'];
         }
         else {
             const cloudUrl = `rtmps://media-secured.nanit.com/nanit/${this.babyUid}.${this.getAccessToken()}`;
             const tlsArgs = this.allowInsecureTls ? ['-tls_verify', '0'] : [];
             this.log.debug(`[${this.name}] Snapshot URL: rtmps://media-secured.nanit.com/nanit/[baby_uid].[token_redacted]`);
-            ffmpegArgs = [...tlsArgs, '-timeout', '10000000', '-i', cloudUrl, '-frames:v', '1', '-f', 'image2', '-'];
+            ffmpegArgs = [...tlsArgs, ...snapshotInput, '-i', cloudUrl, '-frames:v', '1', '-f', 'image2', '-'];
         }
         const ffmpeg = (0, child_process_1.spawn)(this.ffmpegPath, ffmpegArgs, { env: process.env });
         let imageBuffer = Buffer.alloc(0);
@@ -300,12 +303,15 @@ class LocalStreamingDelegate {
             this.log.error(`[${this.name}] FFmpeg snapshot error:`, error.message);
             safeCallback(error);
         });
-        ffmpeg.on('close', () => {
+        // Drained so ffmpeg cannot block, but not logged: it can contain the cloud URL's token
+        ffmpeg.stderr.resume();
+        ffmpeg.on('close', (code) => {
             clearTimeout(snapshotTimeout);
             if (imageBuffer.length > 0) {
                 safeCallback(undefined, imageBuffer);
             }
             else {
+                if (!callbackCalled) this.log.warn(`[${this.name}] Snapshot failed (${isLocalStreamActive ? 'local' : 'cloud'}, ffmpeg exit code ${code})`);
                 safeCallback(new Error('Failed to generate snapshot'));
             }
         });
